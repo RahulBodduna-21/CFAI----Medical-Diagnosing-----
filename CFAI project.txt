@@ -1,0 +1,370 @@
+import re
+import sys
+from collections import defaultdict
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+
+AI_PROBLEM = {
+    "state_space": ["raw_user_input", "identified_symptoms", "candidate_diseases", "selected_precautions"],
+    "actions": ["preprocess_text", "extract_symptoms", "search_candidates", "rank_conditions", "select_precautions"],
+    "goal": "suggest likely conditions with clear precautions and reasoning",
+    "costs": {"missed_symptom": 2, "extra_candidate": 1, "doctor_delay": 5},
+    "constraints": ["use known symptoms only", "show top three matches", "never replace medical advice"],
+}
+
+# ─────────────────────────────────────────────
+#  MEDICAL KNOWLEDGE BASE
+# ─────────────────────────────────────────────
+KNOWLEDGE_BASE = {
+    "Flu": {
+        "symptoms": ["fever", "cough", "sore throat", "body ache", "headache", "fatigue", "chills", "runny nose"],
+        "precautions": [
+            "Rest and stay hydrated",
+            "Take fever-reducing medication (e.g., paracetamol)",
+            "Avoid contact with others to prevent spread",
+            "Consult a doctor if symptoms worsen after 3–5 days"
+        ]
+    },
+    "Common Cold": {
+        "symptoms": ["runny nose", "sneezing", "sore throat", "mild cough", "congestion", "mild headache"],
+        "precautions": [
+            "Drink warm fluids and rest",
+            "Use saline nasal drops for congestion",
+            "Avoid cold environments",
+            "See a doctor if symptoms last more than 10 days"
+        ]
+    },
+    "COVID-19": {
+        "symptoms": ["fever", "dry cough", "fatigue", "loss of taste", "loss of smell", "shortness of breath", "body ache", "headache"],
+        "precautions": [
+            "Isolate immediately and get tested",
+            "Monitor oxygen levels if possible",
+            "Stay hydrated and rest",
+            "Seek emergency care for breathing difficulty"
+        ]
+    },
+    "Malaria": {
+        "symptoms": ["high fever", "chills", "sweating", "headache", "nausea", "vomiting", "muscle pain", "fatigue"],
+        "precautions": [
+            "Seek immediate medical attention",
+            "Take prescribed antimalarial medication",
+            "Use mosquito nets and repellents",
+            "Avoid standing water near living areas"
+        ]
+    },
+    "Dengue": {
+        "symptoms": ["high fever", "severe headache", "joint pain", "muscle pain", "rash", "nausea", "fatigue", "eye pain"],
+        "precautions": [
+            "Consult a doctor immediately",
+            "Stay well hydrated",
+            "Avoid aspirin or ibuprofen",
+            "Monitor platelet count through blood tests"
+        ]
+    },
+    "Typhoid": {
+        "symptoms": ["prolonged fever", "weakness", "stomach pain", "headache", "loss of appetite", "constipation", "rash"],
+        "precautions": [
+            "Take prescribed antibiotics as directed",
+            "Drink only boiled or purified water",
+            "Maintain strict hygiene",
+            "Rest and eat light, easily digestible food"
+        ]
+    },
+    "Pneumonia": {
+        "symptoms": ["chest pain", "cough", "fever", "shortness of breath", "chills", "fatigue", "phlegm"],
+        "precautions": [
+            "Seek medical care promptly",
+            "Take prescribed antibiotics or antivirals",
+            "Rest and avoid physical exertion",
+            "Use a humidifier to ease breathing"
+        ]
+    },
+    "Asthma": {
+        "symptoms": ["shortness of breath", "wheezing", "chest tightness", "cough", "difficulty breathing"],
+        "precautions": [
+            "Use prescribed inhaler as directed",
+            "Avoid known triggers (dust, smoke, pollen)",
+            "Keep an action plan ready",
+            "Consult a pulmonologist for long-term management"
+        ]
+    },
+    "Diabetes": {
+        "symptoms": ["frequent urination", "excessive thirst", "weight loss", "fatigue", "blurred vision", "slow healing"],
+        "precautions": [
+            "Monitor blood glucose levels regularly",
+            "Follow a low-sugar, balanced diet",
+            "Exercise regularly",
+            "Consult an endocrinologist"
+        ]
+    },
+    "Hypertension": {
+        "symptoms": ["headache", "dizziness", "blurred vision", "chest pain", "shortness of breath", "nosebleed"],
+        "precautions": [
+            "Reduce salt intake",
+            "Exercise regularly and maintain healthy weight",
+            "Take prescribed antihypertensive medication",
+            "Monitor blood pressure daily"
+        ]
+    },
+    "Gastroenteritis": {
+        "symptoms": ["nausea", "vomiting", "diarrhea", "stomach cramps", "fever", "fatigue", "loss of appetite"],
+        "precautions": [
+            "Stay hydrated with ORS or clear fluids",
+            "Avoid solid food until vomiting stops",
+            "Practice strict hand hygiene",
+            "See a doctor if symptoms last more than 2 days"
+        ]
+    },
+    "Migraine": {
+        "symptoms": ["severe headache", "nausea", "vomiting", "sensitivity to light", "sensitivity to sound", "blurred vision"],
+        "precautions": [
+            "Rest in a quiet, dark room",
+            "Apply cold or warm compress to head",
+            "Take prescribed migraine medication",
+            "Track and avoid personal triggers"
+        ]
+    },
+}
+
+# ─────────────────────────────────────────────
+#  NLP PREPROCESSING
+# ─────────────────────────────────────────────
+DISEASE_PRIORS = defaultdict(
+    lambda: 0.05,
+    {
+        "Common Cold": 0.18,
+        "Flu": 0.14,
+        "COVID-19": 0.10,
+        "Migraine": 0.09,
+        "Gastroenteritis": 0.08,
+    }
+)
+
+def preprocess(text: str) -> str:
+    """Lowercase and remove punctuation."""
+    text = text.lower()
+    text = re.sub(r"[^\w\s]", "", text)
+    return text
+
+def extract_symptoms(user_input: str) -> list[str]:
+    """Match user input against all known symptoms using keyword search."""
+    processed = preprocess(user_input)
+    all_symptoms = set(
+        symptom
+        for disease in KNOWLEDGE_BASE.values()
+        for symptom in disease["symptoms"]
+    )
+    found = []
+    for symptom in all_symptoms:
+        # Match multi-word symptoms as substrings
+        if symptom in processed:
+            found.append(symptom)
+    return found
+
+# ─────────────────────────────────────────────
+#  RULE-BASED REASONING ENGINE
+# ─────────────────────────────────────────────
+def build_symptom_graph():
+    graph = defaultdict(list)
+    for disease, data in KNOWLEDGE_BASE.items():
+        for symptom in data["symptoms"]:
+            graph[symptom].append(disease)
+    return graph
+
+def greedy_candidate_search(symptoms: list[str]) -> tuple[list[str], list[str]]:
+    graph = build_symptom_graph()
+    visited = set()
+    candidates = defaultdict(int)
+    trace = []
+
+    for symptom in sorted(symptoms, key=lambda s: len(graph[s]), reverse=True):
+        if symptom in visited:
+            continue
+        visited.add(symptom)
+        trace.append(f"Visited symptom node '{symptom}'")
+        for disease in graph[symptom]:
+            candidates[disease] += 1
+
+    ranked = sorted(candidates, key=lambda disease: candidates[disease], reverse=True)
+    return ranked, trace
+
+def csp_filter_candidates(candidates: list[str], symptoms: list[str]) -> tuple[list[str], list[str]]:
+    symptoms_set = set(symptoms)
+    proof = []
+    valid = []
+
+    for disease in candidates:
+        disease_symptoms = set(KNOWLEDGE_BASE[disease]["symptoms"])
+        matched = symptoms_set & disease_symptoms
+        minimum_required = 2 if len(symptoms_set) >= 2 else 1
+
+        if len(matched) >= minimum_required:
+            valid.append(disease)
+            proof.append(f"{disease}: satisfies minimum matched-symptom constraint")
+        else:
+            proof.append(f"{disease}: removed by constraint propagation")
+
+    return valid, proof
+
+def bayesian_confidence(disease: str, matched_count: int) -> float:
+    symptom_count = len(KNOWLEDGE_BASE[disease]["symptoms"])
+    likelihood = matched_count / symptom_count
+    posterior_score = (0.85 * likelihood) + (0.15 * DISEASE_PRIORS[disease])
+    return posterior_score * 100
+
+def choose_policy(results: list[tuple[str, float, list[str]]]) -> str:
+    if not results:
+        return "Consult a healthcare professional for further evaluation."
+
+    disease, confidence, matched = results[0]
+    utility = confidence + (len(matched) * 5)
+
+    if utility >= 60:
+        return f"Prioritize medical consultation for {disease} and follow listed precautions."
+    if utility >= 30:
+        return f"Monitor symptoms closely and use precautions for possible {disease}."
+    return "Use general care steps and consult a doctor if symptoms continue."
+
+def diagnose(symptoms: list[str]) -> list[tuple[str, float, list[str]]]:
+    """
+    Score each disease by how many of its symptoms are present.
+    Returns a ranked list of (disease, confidence%, matched_symptoms).
+    """
+    results = []
+    symptoms_set = set(symptoms)
+
+    searched_candidates, search_trace = greedy_candidate_search(symptoms)
+    constrained_candidates, constraint_proof = csp_filter_candidates(searched_candidates, symptoms)
+    diagnose.last_trace = search_trace + constraint_proof
+
+    for disease in constrained_candidates:
+        data = KNOWLEDGE_BASE[disease]
+        disease_symptoms = set(data["symptoms"])
+        matched = symptoms_set & disease_symptoms
+        if matched:
+            confidence = bayesian_confidence(disease, len(matched))
+            results.append((disease, round(confidence, 1), list(matched)))
+
+    # Sort by confidence descending
+    results.sort(key=lambda x: x[1], reverse=True)
+    return results
+
+diagnose.last_trace = []
+
+# ─────────────────────────────────────────────
+#  DISPLAY HELPERS
+# ─────────────────────────────────────────────
+def display_banner():
+    print("=" * 60)
+    print("   MEDICAL DIAGNOSIS REASONING SYSTEM")
+    print("   AI-Based Symptom Analysis & Disease Suggestion")
+    print("=" * 60)
+    print("\n⚠️  DISCLAIMER: This tool is for informational purposes")
+    print("   only and does NOT replace professional medical advice.\n")
+
+def display_results(results: list, symptoms: list[str]):
+    if not results:
+        print("\n❌ No matching conditions found for the given symptoms.")
+        print("   Please consult a healthcare professional.\n")
+        return
+
+    print(f"\n🔍 Detected Symptoms: {', '.join(symptoms)}\n")
+    print("─" * 60)
+    print("📋 POSSIBLE CONDITIONS (Ranked by Confidence)\n")
+
+    for i, (disease, confidence, matched) in enumerate(results[:3], 1):
+        bar_length = int(confidence / 5)
+        bar = "█" * bar_length + "░" * (20 - bar_length)
+
+        print(f"  {i}. {disease}")
+        print(f"     Confidence : [{bar}] {confidence}%")
+        print(f"     Matched    : {', '.join(matched)}")
+        print()
+
+    print("─" * 60)
+    print("🛡️  RECOMMENDED PRECAUTIONS FOR TOP POSSIBLE CONDITIONS\n")
+
+    for rank, (disease, confidence, matched) in enumerate(results[:3], 1):
+        print(f"{rank}. {disease} ({confidence}%)")
+        print("-" * 40)
+
+        precautions = KNOWLEDGE_BASE[disease]["precautions"]
+
+        for i, precaution in enumerate(precautions, 1):
+            print(f"   {i}. {precaution}")
+
+        print()
+
+    print("─" * 60)
+    print("🏥 Always consult a qualified doctor for a confirmed diagnosis.")
+    print("─" * 60)
+
+# ─────────────────────────────────────────────
+#  MAIN LOOP
+# ─────────────────────────────────────────────
+def list_all_symptoms():
+    """Show users what symptoms the system understands."""
+    all_symptoms = sorted(set(
+        symptom
+        for disease in KNOWLEDGE_BASE.values()
+        for symptom in disease["symptoms"]
+    ))
+    print("\n📚 Known Symptoms:\n")
+    for i, s in enumerate(all_symptoms, 1):
+        print(f"  {i:2}. {s}")
+    print()
+
+def main():
+    display_banner()
+
+    print("Commands:")
+    print("  'list'  — show all recognized symptoms")
+    print("  'quit'  — exit the system")
+    print("  Or describe your symptoms in plain English.\n")
+
+    while True:
+        try:
+            user_input = input("💬 Enter your symptoms: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\n\nGoodbye. Stay healthy! 🌿")
+            break
+
+        if not user_input:
+            print("  Please describe your symptoms.\n")
+            continue
+
+        if user_input.lower() in ("quit", "exit", "q"):
+            print("\nGoodbye. Stay healthy! 🌿\n")
+            break
+
+        if user_input.lower() == "list":
+            list_all_symptoms()
+            continue
+
+        symptoms = extract_symptoms(user_input)
+
+        if not symptoms:
+            print("\n⚠️  Could not identify any known symptoms in your input.")
+            print("   Try 'list' to see recognized symptom keywords.\n")
+            continue
+
+        results = diagnose(symptoms)
+        display_results(results, symptoms)
+        print(f"Decision Policy: {choose_policy(results)}")
+        print("Reasoning Trace:")
+        for step in diagnose.last_trace[:6]:
+            print(f"   - {step}")
+        print()
+
+if __name__ == "__main__":
+    main()
+
+# CO topic usage comments:
+# CO1: AI_PROBLEM represents the real-world diagnosis task as state space, actions, goals, costs, and constraints.
+# CO2: greedy_candidate_search() performs graph/state-space search over symptom-to-disease links using a greedy heuristic.
+# CO3: csp_filter_candidates() models a simple CSP with matched-symptom constraints and constraint propagation.
+# CO4: choose_policy() is a bounded utility-based decision-making agent for selecting the next action.
+# CO5: DISEASE_PRIORS and bayesian_confidence() apply uncertainty reasoning with Bayesian-style posterior scoring.
+# CO6: main(), diagnose(), display_results(), and diagnose.last_trace combine representation, search, CSP, uncertainty, decision logic, and explainable traces.

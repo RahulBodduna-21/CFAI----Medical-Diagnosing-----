@@ -360,11 +360,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-# CO topic usage comments:
-# CO1: AI_PROBLEM represents the real-world diagnosis task as state space, actions, goals, costs, and constraints.
-# CO2: greedy_candidate_search() performs graph/state-space search over symptom-to-disease links using a greedy heuristic.
-# CO3: csp_filter_candidates() models a simple CSP with matched-symptom constraints and constraint propagation.
-# CO4: choose_policy() is a bounded utility-based decision-making agent for selecting the next action.
-# CO5: DISEASE_PRIORS and bayesian_confidence() apply uncertainty reasoning with Bayesian-style posterior scoring.
-# CO6: main(), diagnose(), display_results(), and diagnose.last_trace combine representation, search, CSP, uncertainty, decision logic, and explainable traces.
